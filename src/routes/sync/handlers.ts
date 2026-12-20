@@ -1,7 +1,9 @@
 import { Context } from 'hono';
 import { Env, Note } from '../../index';
 import { NoteRepo } from '../../db/';
+import { FULL_DATA_MAX, normalizeIsoTimestamp } from '../../utils';
 import { buildSyncErrorResponse } from './responseBuilder';
+import { isStringArray } from './validators';
 import {
 	IncrementalSyncResponse,
 	DeletionSyncResponse,
@@ -12,26 +14,17 @@ import {
 	DeleteMeta,
 } from './types';
 
-function validateTimestamp(timestamp: unknown): string | null {
-	if (!timestamp || typeof timestamp !== 'string') return null;
-	const date = new Date(timestamp);
-	if (isNaN(date.getTime())) return null;
-	return timestamp;
-}
-
 function validateStringArray(arr: unknown): string[] | null {
-	if (!Array.isArray(arr)) return null;
-	if (!arr.every((id) => typeof id === 'string')) return null;
-	return arr as string[];
+	return isStringArray(arr) ? arr : null;
 }
 
 export async function handleIncrementalSync(c: Context<{ Bindings: Env }>): Promise<Response> {
 	try {
 		const body = await c.req.json();
 
-		const lastSyncTimestamp = validateTimestamp(body.lastSyncTimestamp);
+		const lastSyncTimestamp = normalizeIsoTimestamp(body.lastSyncTimestamp);
 		if (!lastSyncTimestamp) {
-			return c.json(buildSyncErrorResponse('BAD_REQUEST', 'lastSyncTimestamp is required'), 400);
+			return c.json(buildSyncErrorResponse('BAD_REQUEST', 'lastSyncTimestamp is required and must be a valid ISO timestamp'), 400);
 		}
 
 		const localNoteIds = validateStringArray(body.localNoteIds);
@@ -184,6 +177,10 @@ export async function handleFullData(c: Context<{ Bindings: Env }>): Promise<Res
 		const ids = validateStringArray(body.ids);
 		if (ids === null) {
 			return c.json(buildSyncErrorResponse('BAD_REQUEST', 'ids must be an array of strings'), 400);
+		}
+
+		if (ids.length > FULL_DATA_MAX) {
+			return c.json(buildSyncErrorResponse('BAD_REQUEST', `单次最多查询 ${FULL_DATA_MAX} 条笔记`), 400);
 		}
 
 		if (ids.length === 0) {

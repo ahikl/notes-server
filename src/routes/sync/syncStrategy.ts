@@ -43,10 +43,12 @@ export function identifyNewNotes(
 	existingRestoreIds: string[],
 ): string[] {
 	const newNoteIds: string[] = [];
+	const existingUpdateIdSet = new Set(existingUpdateIds);
+	const existingRestoreIdSet = new Set(existingRestoreIds);
 
 	for (const serverNote of serverNotesStatus) {
 		if (serverNote.is_deleted === 0 && !clientState.clientNoteIdSet.has(serverNote.id)) {
-			if (!existingUpdateIds.includes(serverNote.id) && !existingRestoreIds.includes(serverNote.id)) {
+			if (!existingUpdateIdSet.has(serverNote.id) && !existingRestoreIdSet.has(serverNote.id)) {
 				newNoteIds.push(serverNote.id);
 			}
 		}
@@ -67,6 +69,8 @@ export function checkDeleteStatusMismatch(
 
 	const serverNoteMap = new Map(serverNotesStatus.map((n) => [n.id, n]));
 	const incrementalUpdateIds = new Set(incrementalUpdates.map((n) => n.id));
+	const currentRestoreIdSet = new Set(currentRestoreIds);
+	const currentDeleteIdSet = new Set(currentDeleteMeta.map((m) => m.id));
 
 	for (const noteId of clientState.clientNoteIdSet) {
 		const serverNote = serverNoteMap.get(noteId);
@@ -76,11 +80,11 @@ export function checkDeleteStatusMismatch(
 		const isServerDeleted = serverNote.is_deleted === 1;
 
 		if (isClientDeleted && !isServerDeleted) {
-			if (!currentRestoreIds.includes(noteId) && !incrementalUpdateIds.has(noteId)) {
+			if (!currentRestoreIdSet.has(noteId) && !incrementalUpdateIds.has(noteId)) {
 				additionalRestores.push(noteId);
 			}
 		} else if (!isClientDeleted && isServerDeleted) {
-			if (!currentDeleteMeta.some((m) => m.id === noteId)) {
+			if (!currentDeleteIdSet.has(noteId)) {
 				additionalDeletes.push({
 					id: noteId,
 					is_deleted: 1,
@@ -114,11 +118,13 @@ export function processSyncResult(
 ): SyncProcessResult {
 	const toUpdateNotes: Note[] = [];
 	const toRestoreNotes: Note[] = [];
+	const toUpdateIdSet = new Set(toUpdateNoteIds);
+	const toRestoreIdSet = new Set(toRestoreNoteIds);
 
 	for (const note of fullNotes) {
-		if (toRestoreNoteIds.includes(note.id)) {
+		if (toRestoreIdSet.has(note.id)) {
 			toRestoreNotes.push(note);
-		} else {
+		} else if (toUpdateIdSet.has(note.id)) {
 			toUpdateNotes.push(note);
 		}
 	}
