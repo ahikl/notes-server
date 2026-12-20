@@ -1,4 +1,5 @@
 import { Note } from '../../index';
+import { buildErrorResponse, ErrorResponseBody } from '../../utils';
 import { DeleteMeta, SyncResponse } from './types';
 
 export function buildSyncResponse(
@@ -6,6 +7,7 @@ export function buildSyncResponse(
 	toDeleteMeta: DeleteMeta[],
 	toRestoreNotes: Note[],
 	serverNoteCount: number,
+	syncTimestamp: string,
 ): SyncResponse {
 	return {
 		success: true,
@@ -13,10 +15,10 @@ export function buildSyncResponse(
 		toDelete: toDeleteMeta,
 		toRestore: toRestoreNotes,
 		serverNoteCount,
-		syncTimestamp: new Date().toISOString(),
+		syncTimestamp,
 	};
 }
 
-export function buildSyncErrorResponse(error: string, message: string): { error: string; message: string } {
-	return { error, message };
+export function buildSyncErrorResponse(error: string, message: string): ErrorResponseBody {
+	return buildErrorResponse(error, message);
 }

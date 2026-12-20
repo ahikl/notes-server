@@ -1,3 +1,4 @@
+import { normalizeIsoTimestamp } from '../../utils';
 import { SyncRequest } from './types';
 
 export interface ValidationError {
@@ -13,60 +14,30 @@ export interface ValidationSuccess {
 
 export type ValidationResult = ValidationError | ValidationSuccess;
 
+export function isStringArray(value: unknown): value is string[] {
+	return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
 export function validateSyncRequest(body: unknown): ValidationResult {
 	if (typeof body !== 'object' || body === null) {
 		return {
 			valid: false,
 			error: 'BAD_REQUEST',
-			message: 'localNoteIds must be an array',
+			message: '请求体必须为 JSON 对象',
 		};
 	}
 
 	const bodyRecord = body as Record<string, unknown>;
 
-	if (!isValidLocalNoteIds(bodyRecord)) {
+	if (!isStringArray(bodyRecord.localNoteIds)) {
 		return {
 			valid: false,
 			error: 'BAD_REQUEST',
-			message: 'localNoteIds must be an array',
+			message: 'localNoteIds must be an array of strings',
 		};
 	}
 
-	const localNoteIds = bodyRecord.localNoteIds as string[];
-
-	const timestampValidation = validateTimestamp(bodyRecord);
-	if (!timestampValidation.valid) {
-		return timestampValidation;
-	}
-
-	const lastSyncTimestamp = bodyRecord.lastSyncTimestamp as string;
-
-	const localDeletedNoteIds = validateDeletedNoteIds(bodyRecord);
-	if (localDeletedNoteIds === null) {
-		return {
-			valid: false,
-			error: 'BAD_REQUEST',
-			message: 'localDeletedNoteIds must be an array if provided',
-		};
-	}
-
-	return {
-		valid: true,
-		data: {
-			localNoteIds,
-			localDeletedNoteIds,
-			lastSyncTimestamp,
-		},
-	};
-}
-
-function isValidLocalNoteIds(body: Record<string, unknown>): boolean {
-	return Array.isArray(body.localNoteIds);
-}
-
-function validateTimestamp(body: Record<string, unknown>): ValidationResult {
-	const lastSyncTimestamp = body.lastSyncTimestamp;
-
+	const lastSyncTimestamp = bodyRecord.lastSyncTimestamp;
 	if (!lastSyncTimestamp || typeof lastSyncTimestamp !== 'string') {
 		return {
 			valid: false,
@@ -75,8 +46,8 @@ function validateTimestamp(body: Record<string, unknown>): ValidationResult {
 		};
 	}
 
-	const syncTime = new Date(lastSyncTimestamp);
-	if (isNaN(syncTime.getTime())) {
+	const normalizedTimestamp = normalizeIsoTimestamp(lastSyncTimestamp);
+	if (!normalizedTimestamp) {
 		return {
 			valid: false,
 			error: 'BAD_REQUEST',
@@ -84,19 +55,24 @@ function validateTimestamp(body: Record<string, unknown>): ValidationResult {
 		};
 	}
 
-	return { valid: true, data: undefined as unknown as SyncRequest };
-}
-
-function validateDeletedNoteIds(body: Record<string, unknown>): string[] | null | undefined {
-	const { localDeletedNoteIds } = body;
-
-	if (localDeletedNoteIds === undefined) {
-		return undefined;
+	let localDeletedNoteIds: string[] | undefined;
+	if (bodyRecord.localDeletedNoteIds !== undefined) {
+		if (!isStringArray(bodyRecord.localDeletedNoteIds)) {
+			return {
+				valid: false,
+				error: 'BAD_REQUEST',
+				message: 'localDeletedNoteIds must be an array of strings if provided',
+			};
+		}
+		localDeletedNoteIds = bodyRecord.localDeletedNoteIds;
 	}
 
-	if (!Array.isArray(localDeletedNoteIds)) {
-		return null;
-	}
-
-	return localDeletedNoteIds as string[];
+	return {
+		valid: true,
+		data: {
+			localNoteIds: bodyRecord.localNoteIds,
+			localDeletedNoteIds,
+			lastSyncTimestamp: normalizedTimestamp,
+		},
+	};
 }

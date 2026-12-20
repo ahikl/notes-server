@@ -36,6 +36,9 @@ export async function handleSync(c: Context<{ Bindings: Env }>): Promise<Respons
 		const syncRequest = validation.data;
 		logSyncStart(syncRequest);
 
+		// 在数据库查询开始前记录同步时间戳，避免并发写入在下次增量同步时被漏掉
+		const syncTimestamp = new Date().toISOString();
+
 		const { serverNotesStatus, serverActiveNoteIds, incrementalUpdates } = await fetchSyncData(c.env.DB, syncRequest.lastSyncTimestamp);
 
 		const clientState = buildClientState(syncRequest.localNoteIds, syncRequest.localDeletedNoteIds);
@@ -47,6 +50,7 @@ export async function handleSync(c: Context<{ Bindings: Env }>): Promise<Respons
 			syncResult.toDeleteMeta,
 			syncResult.toRestoreNotes,
 			serverActiveNoteIds.length,
+			syncTimestamp,
 		);
 
 		logSyncComplete(response);
@@ -66,11 +70,12 @@ async function fetchSyncData(
 	serverActiveNoteIds: string[];
 	incrementalUpdates: Note[];
 }> {
-	const serverNotesStatus = await NoteRepo.findAllWithDeletedStatus(db);
+	const [serverNotesStatus, incrementalUpdates] = await Promise.all([
+		NoteRepo.findAllWithDeletedStatus(db),
+		NoteRepo.findByUpdatedAfter(db, lastSyncTimestamp),
+	]);
 	const serverActiveNoteIds = serverNotesStatus.filter((n) => n.is_deleted === 0).map((n) => n.id);
 	console.log(`[Sync] Server has ${serverNotesStatus.length} total notes (${serverActiveNoteIds.length} active)`);
-
-	const incrementalUpdates = await NoteRepo.findByUpdatedAfter(db, lastSyncTimestamp);
 	console.log(`[Sync] Found ${incrementalUpdates.length} incremental updates since ${lastSyncTimestamp}`);
 
 	return { serverNotesStatus, serverActiveNoteIds, incrementalUpdates };
@@ -104,12 +109,27 @@ async function calculateSyncStrategy(
 		`[Sync] Sync analysis: ${finalResult.toUpdateNoteIds.length} to update, ${finalResult.toDeleteMeta.length} to delete, ${finalResult.toRestoreNoteIds.length} to restore`,
 	);
 
+	const incrementalMap = new Map(incrementalUpdates.map((note) => [note.id, note]));
 	const needFullDataIds = [...new Set([...finalResult.toUpdateNoteIds, ...finalResult.toRestoreNoteIds])];
-	let fullNotes: Note[] = [];
-	if (needFullDataIds.length > 0) {
-		fullNotes = await NoteRepo.findByIds(db, needFullDataIds);
-		console.log(`[Sync] Fetched ${fullNotes.length} full notes from database`);
+	const missingIds = needFullDataIds.filter((id) => !incrementalMap.has(id));
+
+	const fullNotesMap = new Map<string, Note>();
+	for (const id of needFullDataIds) {
+		const cached = incrementalMap.get(id);
+		if (cached) {
+			fullNotesMap.set(id, cached);
+		}
 	}
+
+	if (missingIds.length > 0) {
+		const fetchedNotes = await NoteRepo.findByIds(db, missingIds);
+		console.log(`[Sync] Fetched ${fetchedNotes.length} missing full notes from database`);
+		for (const note of fetchedNotes) {
+			fullNotesMap.set(note.id, note);
+		}
+	}
+
+	const fullNotes = [...fullNotesMap.values()];
 
 	return processSyncResult(fullNotes, finalResult.toUpdateNoteIds, finalResult.toRestoreNoteIds, finalResult.toDeleteMeta);
 }

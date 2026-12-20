@@ -1,4 +1,5 @@
 import { Note, PaginatedResult } from '../index';
+import { CHUNK_SIZE, chunkArray, escapeLikePattern } from '../utils';
 
 interface SqlCountResult {
 	total: number;
@@ -16,15 +17,13 @@ interface DbNoteRow {
 	updated_at: string;
 }
 
-interface DbIdRow {
-	id: string;
-}
-
 interface DbStatusRow {
 	id: string;
 	is_deleted: number;
 	updated_at: string;
 }
+
+const BASE64_CHUNK_SIZE = 8192;
 
 function base64ToArrayBuffer(base64: string): ArrayBuffer {
 	const binaryString = atob(base64);
@@ -38,8 +37,9 @@ function base64ToArrayBuffer(base64: string): ArrayBuffer {
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
 	const bytes = new Uint8Array(buffer);
 	let binary = '';
-	for (let i = 0; i < bytes.byteLength; i++) {
-		binary += String.fromCharCode(bytes[i]);
+	for (let i = 0; i < bytes.byteLength; i += BASE64_CHUNK_SIZE) {
+		const chunk = bytes.subarray(i, i + BASE64_CHUNK_SIZE);
+		binary += String.fromCharCode(...chunk);
 	}
 	return btoa(binary);
 }
@@ -51,6 +51,20 @@ function convertNoteFromDb(row: DbNoteRow): Note {
 		iv: row.iv ? arrayBufferToBase64(row.iv) : undefined,
 		auth_tag: row.auth_tag ? arrayBufferToBase64(row.auth_tag) : undefined,
 	};
+}
+
+function bindInsertStatement(stmt: D1PreparedStatement, note: Note): D1PreparedStatement {
+	const contentBuffer = base64ToArrayBuffer(note.content);
+	const ivBuffer = note.iv ? base64ToArrayBuffer(note.iv) : null;
+	const authTagBuffer = note.auth_tag ? base64ToArrayBuffer(note.auth_tag) : null;
+	return stmt.bind(note.id, note.title, contentBuffer, ivBuffer, authTagBuffer, note.is_encrypted, note.created_at, note.updated_at);
+}
+
+function bindUpdateStatement(stmt: D1PreparedStatement, note: Note): D1PreparedStatement {
+	const contentBuffer = base64ToArrayBuffer(note.content);
+	const ivBuffer = note.iv ? base64ToArrayBuffer(note.iv) : null;
+	const authTagBuffer = note.auth_tag ? base64ToArrayBuffer(note.auth_tag) : null;
+	return stmt.bind(note.title, contentBuffer, ivBuffer, authTagBuffer, note.is_encrypted, note.updated_at, note.id);
 }
 
 export const NoteRepo = {
@@ -68,8 +82,8 @@ export const NoteRepo = {
 		const params: (string | number)[] = [];
 
 		if (search) {
-			whereConditions.push('(title LIKE ? OR content LIKE ?)');
-			params.push(`%${search}%`, `%${search}%`);
+			whereConditions.push("title LIKE ? ESCAPE '\\'");
+			params.push(`%${escapeLikePattern(search)}%`);
 		}
 
 		const whereClause = whereConditions.length > 0 ? ' WHERE ' + whereConditions.join(' AND ') : '';
@@ -138,8 +152,8 @@ export const NoteRepo = {
 		data: {
 			title?: string;
 			content?: string;
-			iv?: string;
-			auth_tag?: string;
+			iv?: string | null;
+			auth_tag?: string | null;
 			is_encrypted?: number;
 			updated_at: string;
 		},
@@ -167,12 +181,11 @@ export const NoteRepo = {
 			sets.push('is_encrypted = ?');
 			params.push(data.is_encrypted);
 		}
-		if (data.updated_at !== undefined) {
-			sets.push('updated_at = ?');
-			params.push(data.updated_at);
-		}
 
 		if (sets.length === 0) return Promise.resolve(null);
+
+		sets.push('updated_at = ?');
+		params.push(data.updated_at);
 
 		const query = `UPDATE notes
 									 SET ${sets.join(', ')}
@@ -190,13 +203,16 @@ export const NoteRepo = {
 
 	deleteMany: async (db: D1Database, ids: string[]): Promise<number> => {
 		if (ids.length === 0) return 0;
-		const placeholders = ids.map(() => '?').join(',');
-		const query = `UPDATE notes SET is_deleted = 1, updated_at = ? WHERE id IN (${placeholders}) AND is_deleted = 0`;
-		const result = await db
-			.prepare(query)
-			.bind(new Date().toISOString(), ...ids)
-			.run();
-		return result.meta.changes ?? 0;
+		const uniqueIds = [...new Set(ids)];
+		const now = new Date().toISOString();
+		const statements = chunkArray(uniqueIds, CHUNK_SIZE).map((chunk) => {
+			const placeholders = chunk.map(() => '?').join(',');
+			const query = `UPDATE notes SET is_deleted = 1, updated_at = ? WHERE id IN (${placeholders}) AND is_deleted = 0`;
+			return db.prepare(query).bind(now, ...chunk);
+		});
+
+		const results = await db.batch(statements);
+		return results.reduce((total, result) => total + (result.meta.changes ?? 0), 0);
 	},
 
 	getAllFull: async (db: D1Database) => {
@@ -240,14 +256,7 @@ export const NoteRepo = {
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
 		`);
 
-		const batchInserts = notes.map((note) => {
-			const contentBuffer = base64ToArrayBuffer(note.content);
-			const ivBuffer = note.iv ? base64ToArrayBuffer(note.iv) : null;
-			const authTagBuffer = note.auth_tag ? base64ToArrayBuffer(note.auth_tag) : null;
-			return stmt.bind(note.id, note.title, contentBuffer, ivBuffer, authTagBuffer, note.is_encrypted, note.created_at, note.updated_at);
-		});
-
-		await db.batch(batchInserts);
+		await db.batch(notes.map((note) => bindInsertStatement(stmt, note)));
 	},
 
 	updateMany: async (db: D1Database, notes: Note[]) => {
@@ -265,62 +274,65 @@ export const NoteRepo = {
 			WHERE id = ?
 		`);
 
-		const batchUpdates = notes.map((note) => {
-			const contentBuffer = base64ToArrayBuffer(note.content);
-			const ivBuffer = note.iv ? base64ToArrayBuffer(note.iv) : null;
-			const authTagBuffer = note.auth_tag ? base64ToArrayBuffer(note.auth_tag) : null;
-			return stmt.bind(note.title, contentBuffer, ivBuffer, authTagBuffer, note.is_encrypted, note.updated_at, note.id);
-		});
-
-		await db.batch(batchUpdates);
+		await db.batch(notes.map((note) => bindUpdateStatement(stmt, note)));
 	},
 
-	upsertMany: async (db: D1Database, notes: Note[]) => {
-		if (notes.length === 0) return;
+	batchUpsert: async (db: D1Database, notesToInsert: Note[], notesToUpdate: Note[]) => {
+		if (notesToInsert.length === 0 && notesToUpdate.length === 0) return;
 
-		const stmt = db.prepare(`
-			INSERT INTO notes (id, title, content, iv, auth_tag, is_encrypted, created_at, updated_at, is_deleted)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
-			ON CONFLICT(id)
-			DO UPDATE SET
-				title = excluded.title,
-				content = excluded.content,
-				iv = excluded.iv,
-				auth_tag = excluded.auth_tag,
-				is_encrypted = excluded.is_encrypted,
-				updated_at = excluded.updated_at,
-				is_deleted = 0
-		`);
+		const statements: D1PreparedStatement[] = [];
 
-		const batchInserts = notes.map((note) => {
-			const contentBuffer = base64ToArrayBuffer(note.content);
-			const ivBuffer = note.iv ? base64ToArrayBuffer(note.iv) : null;
-			const authTagBuffer = note.auth_tag ? base64ToArrayBuffer(note.auth_tag) : null;
-			return stmt.bind(note.id, note.title, contentBuffer, ivBuffer, authTagBuffer, note.is_encrypted, note.created_at, note.updated_at);
-		});
+		if (notesToInsert.length > 0) {
+			const insertStmt = db.prepare(`
+				INSERT INTO notes (id, title, content, iv, auth_tag, is_encrypted, created_at, updated_at, is_deleted)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
+			`);
+			for (const note of notesToInsert) {
+				statements.push(bindInsertStatement(insertStmt, note));
+			}
+		}
 
-		await db.batch(batchInserts);
+		if (notesToUpdate.length > 0) {
+			const updateStmt = db.prepare(`
+				UPDATE notes SET
+					title = ?,
+					content = ?,
+					iv = ?,
+					auth_tag = ?,
+					is_encrypted = ?,
+					updated_at = ?,
+					is_deleted = 0
+				WHERE id = ?
+			`);
+			for (const note of notesToUpdate) {
+				statements.push(bindUpdateStatement(updateStmt, note));
+			}
+		}
+
+		await db.batch(statements);
 	},
 
 	findByIds: async (db: D1Database, ids: string[]): Promise<Note[]> => {
 		if (ids.length === 0) return [];
-		const placeholders = ids.map(() => '?').join(',');
-		const query = `SELECT * FROM notes WHERE id IN (${placeholders})`;
-		const result = await db
-			.prepare(query)
-			.bind(...ids)
-			.all();
-		return result.results.map((row) => convertNoteFromDb(row as unknown as DbNoteRow));
+		const uniqueIds = [...new Set(ids)];
+		const statements = chunkArray(uniqueIds, CHUNK_SIZE).map((chunk) => {
+			const placeholders = chunk.map(() => '?').join(',');
+			return db.prepare(`SELECT * FROM notes WHERE id IN (${placeholders})`).bind(...chunk);
+		});
+
+		const results = await db.batch(statements);
+		const rows: Note[] = [];
+		for (const result of results) {
+			for (const row of result.results) {
+				rows.push(convertNoteFromDb(row as unknown as DbNoteRow));
+			}
+		}
+		return rows;
 	},
 
 	findByUpdatedAfter: async (db: D1Database, timestamp: string): Promise<Note[]> => {
 		const result = await db.prepare('SELECT * FROM notes WHERE updated_at > ?').bind(timestamp).all();
 		return result.results.map((row) => convertNoteFromDb(row as unknown as DbNoteRow));
-	},
-
-	findAllIds: async (db: D1Database): Promise<string[]> => {
-		const result = await db.prepare('SELECT id FROM notes WHERE is_deleted = 0').all();
-		return result.results.map((row) => (row as unknown as DbIdRow).id);
 	},
 
 	findAllWithDeletedStatus: async (db: D1Database): Promise<{ id: string; is_deleted: number; updated_at: string }[]> => {

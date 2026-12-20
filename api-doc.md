@@ -151,9 +151,12 @@ curl -X POST \
 
 ```json
 {
-	"success": true
+	"success": true,
+	"id": "550e8400-e29b-41d4-a716-446655440000"
 }
 ```
+
+> 说明：`id` 为可选字段，未提供时服务端自动使用 `crypto.randomUUID()` 生成；若传入已存在的 `id`，返回 `409 CONFLICT`。`content`、`iv`、`auth_tag` 需为合法 Base64 字符串；`created_at` 与 `updated_at` 会统一标准化为 ISO 8601 UTC 格式。
 
 ### 4. 更新笔记
 
@@ -186,7 +189,7 @@ curl -X PATCH \
   -H "Content-Type: application/json" \
   -d '{
     "title": "更新标题",
-    "content": "更新内容"
+    "content": "5pu05paw5YaF5a65"
   }'
 ```
 
@@ -256,9 +259,12 @@ curl -X DELETE \
 ```json
 {
 	"success": true,
-	"deletedCount": 2
+	"deletedCount": 2,
+	"requestedCount": 2
 }
 ```
+
+> 说明：单次最多删除 **500** 个 ID，超限返回 `400 BAD_REQUEST`。
 
 ### 7. 同步相关接口
 
@@ -528,9 +534,9 @@ curl -X POST \
 }
 ```
 
-| 字段 | 类型     | 必填 | 描述                         |
-| ---- | -------- | ---- | ---------------------------- |
-| ids  | string[] | 是   | 需要获取完整数据的笔记ID数组 |
+| 字段 | 类型     | 必填 | 描述                                                |
+| ---- | -------- | ---- | --------------------------------------------------- |
+| ids  | string[] | 是   | 需要获取完整数据的笔记ID数组（单次最多 **200** 个） |
 
 ##### 响应示例
 
@@ -796,9 +802,9 @@ async function exportAllNotes() {
 
 #### 请求体
 
-| 字段  | 类型  | 必填 | 描述                                                                  |
-| ----- | ----- | ---- | --------------------------------------------------------------------- |
-| notes | Array | 是   | 笔记对象数组，每条笔记必须包含 `id`、`title`、`content`、`updated_at` |
+| 字段  | 类型  | 必填 | 描述                                                                                                                                                      |
+| ----- | ----- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| notes | Array | 是   | 笔记对象数组（单次最多 **200** 条），每条笔记必须包含 `id`、`title`、`content`、`updated_at`；若请求内存在重复 `id`，服务端按较新的 `updated_at` 自动去重 |
 
 ```json
 {
@@ -957,8 +963,7 @@ curl -X POST \
 {
 	"success": false,
 	"error": "错误代码",
-	"message": "错误消息",
-	"timestamp": "ISO 8601 时间戳"
+	"message": "错误消息"
 }
 ```
 
@@ -969,6 +974,7 @@ curl -X POST \
 | 401         | Unauthorized  | API Key 无效       |
 | 404         | NOT_FOUND     | 请求的资源不存在   |
 | 400         | BAD_REQUEST   | 请求参数错误或缺失 |
+| 409         | CONFLICT      | 笔记ID已存在       |
 | 500         | InternalError | 服务器内部错误     |
 
 ## 数据库表结构
@@ -987,6 +993,6 @@ CREATE TABLE notes (
 );
 
 CREATE INDEX IF NOT EXISTS idx_notes_title ON notes (title);
-CREATE INDEX IF NOT EXISTS idx_notes_is_deleted ON notes (is_deleted);
 CREATE INDEX IF NOT EXISTS idx_notes_is_deleted_updated_at ON notes (is_deleted, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notes_updated_at ON notes (updated_at);
 ```
